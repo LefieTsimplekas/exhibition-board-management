@@ -6,6 +6,7 @@ import { Activity, Editor, formatDate, Priority, TaskCard } from './components.j
 import { downloadCsv, isOverdue, sortTasks, statusLabel, todayISO } from './presentation.js';
 import { EditionOverview, Portfolio, RecordEditor, Register, WeeklyReport } from './management.jsx';
 import { editionSummary } from './edition.js';
+import { CrmCommercial, useCrmFigures } from './CrmCommercial.jsx';
 import './style.css';
 
 const initialBoard = { projects: [], members: [], tasks: [], records: null };
@@ -103,6 +104,8 @@ function Workspace({ demo, session, onExit }) {
 
   const project = board.projects.find((item) => item.id === projectId) ?? board.projects[0];
   const activeProjectId = project?.id;
+  const connectedEdition = !demo && project?.name.trim().toLowerCase() === 'fgenergy 2027';
+  const crm = useCrmFigures(connectedEdition ? activeProjectId : null);
   useEffect(() => {
     if (view !== 'activity' || !activeProjectId) return;
     let active = true;
@@ -336,13 +339,16 @@ function Workspace({ demo, session, onExit }) {
           </div>
           {taskViews.includes(view) && <button disabled={!visible.length} onClick={() => downloadCsv(project, view === 'plan' ? planned : visible, owners)}>Export CSV</button>}
         </div>
-        {view === 'overview' && <EditionOverview project={project} summary={summary} records={board.records}
-          owners={owners} date={date} openTask={edit} openRecord={openRecord} />}
+        {view === 'overview' && <>
+          {connectedEdition && <CrmCommercial {...crm} />}
+          <EditionOverview project={project} summary={summary} records={board.records} crmResult={crm.result}
+            owners={owners} date={date} openTask={edit} openRecord={openRecord} />
+        </>}
         {view === 'registers' && (managementEnabled ? <Register category={category} onCategory={setCategory}
           records={records} owners={owners} tasks={tasks} onCreate={() => openRecord()} onEdit={openRecord}
           disabled={unavailable} /> : <p className="notice">Apply the edition management update in Supabase to enable registers and task dependencies.</p>)}
         {view === 'report' && <WeeklyReport key={project.id} store={store} project={project} summary={summary}
-          owners={owners} today={date} revision={activityVersion} registersAvailable={managementEnabled} />}
+          owners={owners} today={date} revision={activityVersion} registersAvailable={managementEnabled} crmResult={crm.result} />}
         {view === 'activity' && <Activity {...activity} />}
         {taskViews.includes(view) && <>
           <div className="filters task-filters">

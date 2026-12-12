@@ -50,7 +50,7 @@ function SummaryList({ title, items, render, empty }) {
   </section>;
 }
 
-export function EditionOverview({ project, summary, records, owners, date, openTask, openRecord }) {
+export function EditionOverview({ project, summary, records, owners, date, openTask, openRecord, crmResult }) {
   const renderTask = (task) => {
     const dependency = summary.dependencies.get(task.id);
     return <>
@@ -70,8 +70,10 @@ export function EditionOverview({ project, summary, records, owners, date, openT
     <div className="surface edition-readiness">
       <div><h2>Opening readiness</h2><Health project={project} summary={summary} date={date} /></div>
       {records && <dl className="portfolio-stats">
-        <div><dt>Confirmed exhibitors</dt><dd>{summary.confirmed.length}</dd></div>
-        <div><dt>Confirmed area</dt><dd>{number.format(summary.area)} m²{project.target_area != null && ` / ${number.format(project.target_area)} m²`}</dd></div>
+        {!crmResult && <>
+          <div><dt>Confirmed exhibitors (board)</dt><dd>{summary.confirmed.length}</dd></div>
+          <div><dt>Confirmed area (board)</dt><dd>{number.format(summary.area)} m²{project.target_area != null && ` / ${number.format(project.target_area)} m²`}</dd></div>
+        </>}
         <div><dt>Holds due within 7 days</dt><dd>{summary.holds.length}</dd></div>
       </dl>}
     </div>
@@ -190,7 +192,7 @@ function boundary(day) {
   return new Date(`${day}T00:00:00`).toISOString();
 }
 
-function reportText({ project, summary, activity, owners, end, today, registersAvailable }) {
+function reportText({ project, summary, activity, owners, end, today, registersAvailable, crmResult }) {
   const current = new Map(summary.active.map((task) => [task.id, task]));
   const completed = [...new Map(activity.filter((entry) => entry.current_status === 'done' &&
     entry.previous_status !== 'done' && current.get(entry.task_id)?.status === 'done')
@@ -212,14 +214,20 @@ function reportText({ project, summary, activity, owners, end, today, registersA
     '## Open risks', ...list(summary.risks), '',
     '## Next 7 days', ...list(summary.upcoming, describeTask), '',
     '## Exhibitor figures',
-    ...(registersAvailable ? [`- ${summary.confirmed.length} confirmed exhibitors in the register`,
+    ...(crmResult ? [
+      `- CRM snapshot at ${crmResult.refreshedAt}`,
+      `- ${number.format(crmResult.figures.confirmed_exhibitors)} confirmed exhibitors`,
+      `- ${number.format(crmResult.figures.confirmed_sqm)} m² confirmed${project.target_area != null ? ` / ${number.format(project.target_area)} m² target` : ''}`,
+      `- ${number.format(crmResult.figures.proposal_count)} open proposals`,
+      `- ${number.format(crmResult.figures.confirmed_missing_stand)} confirmed exhibitors missing a stand`,
+    ] : registersAvailable ? [`- ${summary.confirmed.length} confirmed exhibitors in the register`,
       `- ${number.format(summary.area)} m² confirmed${project.target_area != null ? ` / ${number.format(project.target_area)} m² target` : ''}`,
       `- ${summary.holds.length} stands held with expiry within 7 days or overdue`] :
       ['- The exhibitor register is unavailable.']),
   ].join('\n');
 }
 
-export function WeeklyReport({ store, project, summary, owners, today, revision, registersAvailable }) {
+export function WeeklyReport({ store, project, summary, owners, today, revision, registersAvailable, crmResult }) {
   const [end, setEnd] = useState(today);
   const [result, setResult] = useState({ loading: true, entries: [], error: '' });
   const [feedback, setFeedback] = useState('');
@@ -236,7 +244,7 @@ export function WeeklyReport({ store, project, summary, owners, today, revision,
     return () => { active = false; };
   }, [store, projectId, end, revision]);
   const report = end && !result.loading && !result.error ?
-    reportText({ project, summary, activity: result.entries, owners, end, today, registersAvailable }) : '';
+    reportText({ project, summary, activity: result.entries, owners, end, today, registersAvailable, crmResult }) : '';
   return <section className="report">
     <div className="register-header">
       <label>Week ending <input type="date" max={today} value={end} onChange={(event) => setEnd(event.target.value)} /></label>

@@ -222,3 +222,5 @@ dialog::backdrop { background: #1d2b2366; }
   .portfolio-grid, .panel-grid, .record-list { grid-template-columns: 1fr; }
   .edition-readiness .portfolio-stats, .budget-totals { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+
+.crm-commercial { margin-bottom: .75rem; }
