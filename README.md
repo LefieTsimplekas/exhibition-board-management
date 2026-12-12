@@ -65,3 +65,25 @@ The SQLite database from the previous Windows app is separate from this project.
 Import internal project plans directly in the private Supabase project. Keep plan
 documents and one-off import files outside the public GitHub repository. Files
 named `*-private-import.sql` are ignored as a safeguard.
+
+## Edition management
+
+Apply `supabase/migrations/004_edition_management.sql` once after migration 003.
+The existing board can still load before the update. The migration enables
+edition registers, commercial targets and task prerequisites.
+
+- **Portfolio** shows all editions and their opening dates, milestones and
+  outstanding work. **Overview** shows the next seven days, risks, decisions
+  and which prerequisite puts a task at risk.
+- Each task can have one direct prerequisite. Risks propagate along chains,
+  and the database rejects circular or cross-edition dependencies.
+- **Registers** cover decisions, risks, exhibitors, budget, marketing,
+  programme and B2B, on-site operations, documents and closeout. Entries
+  can link to a task, an owner, a due date and an external source.
+- **Report** uses the selected seven-day reporting period for completions
+  and current board data for blockers, decisions, risks and the next seven days.
+  Copy it into Teams or download the text. Archived tasks are excluded from
+  current readiness and from reported completions.
+- Exhibitor and budget figures come from the entries in the board's registers.
+  CRM, approved SharePoint floorplans and Galaxy ERP can be linked as sources.
+  Automated sync and separate edition-level permissions are outside this version.

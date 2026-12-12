@@ -4,9 +4,12 @@ import { priorities, stages } from '../shared/board.js';
 import { auth, demoStore, liveStore } from './data.js';
 import { Activity, Editor, formatDate, Priority, TaskCard } from './components.jsx';
 import { downloadCsv, isOverdue, sortTasks, statusLabel, todayISO } from './presentation.js';
+import { EditionOverview, Portfolio, RecordEditor, Register, WeeklyReport } from './management.jsx';
+import { editionSummary } from './edition.js';
 import './style.css';
 
-const initialBoard = { projects: [], members: [], tasks: [] };
+const initialBoard = { projects: [], members: [], tasks: [], records: null };
+const taskViews = ['board', 'list', 'plan'];
 function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true">▥</span><strong>Exhibition Board</strong></div>;
 }
@@ -48,7 +51,10 @@ function Workspace({ demo, session, onExit }) {
   const store = demo ? demoStore : liveStore;
   const [board, setBoard] = useState(initialBoard);
   const [projectId, setProjectId] = useState('');
-  const [view, setView] = useState('board');
+  const [view, setView] = useState('overview');
+  const [portfolio, setPortfolio] = useState(false);
+  const [category, setCategory] = useState('decision');
+  const [recordEditor, setRecordEditor] = useState(null);
   const [query, setQuery] = useState('');
   const [assignee, setAssignee] = useState('');
   const [priority, setPriority] = useState('');
@@ -115,16 +121,19 @@ function Workspace({ demo, session, onExit }) {
   const owners = new Map(board.members.map((member) => [member.id, member.name]));
   const myId = session?.user.id;
   const date = todayISO();
+  const managementEnabled = Array.isArray(board.records);
+  const records = (board.records ?? []).filter((item) => item.project_id === activeProjectId);
+  const summary = editionSummary(tasks, records, date);
   const search = query.trim().toLowerCase();
   const done = activeTasks.filter((task) => task.status === 'done').length;
-  const blocked = activeTasks.filter((task) => task.status === 'blocked').length;
+  const blocked = summary.blockers.length;
   const overdue = activeTasks.filter((task) => isOverdue(task, date)).length;
   const percent = activeTasks.length ? Math.round(done / activeTasks.length * 100) : 0;
   const visible = sortTasks(tasks.filter((task) => {
     if (Boolean(task.archived) !== (scope === 'archived')) return false;
     if (scope === 'mine' && task.assignee_id !== myId) return false;
     if (scope === 'overdue' && !isOverdue(task, date)) return false;
-    if (scope === 'blocked' && task.status !== 'blocked') return false;
+    if (scope === 'blocked' && task.status !== 'blocked' && !summary.dependencies.get(task.id)?.atRisk) return false;
     if (scope === 'milestones' && !task.is_milestone) return false;
     return (!workstream || task.workstream === workstream) && (!priority || (task.priority ?? 'normal') === priority) &&
       (!assignee || (task.assignee_id || 'unassigned') === assignee) &&
@@ -138,6 +147,8 @@ function Workspace({ demo, session, onExit }) {
   });
 
   function chooseProject(id) {
+    setPortfolio(false);
+    setView('overview');
     setProjectId(id);
     setScope('all');
     setQuery('');
@@ -154,7 +165,7 @@ function Workspace({ demo, session, onExit }) {
 
   function chooseScope(next) {
     setScope(next);
-    if (view === 'activity') setView('board');
+    if (!taskViews.includes(view)) setView('board');
   }
 
   async function runWrite(action, onError) {
@@ -202,6 +213,25 @@ function Workspace({ demo, session, onExit }) {
     }, setEditorError);
   }
 
+  function openRecord(record) {
+    setEditorError('');
+    setRecordEditor({ category: record?.category ?? category, record });
+  }
+
+  function saveRecord(fields) {
+    return runWrite(async () => {
+      const current = recordEditor.record;
+      const saved = await store.saveRecord({
+        ...fields, project_id: activeProjectId, version: current?.version,
+      }, current?.id);
+      setBoard((previous) => ({
+        ...previous, records: current ? previous.records.map((item) => item.id === saved.id ? saved : item)
+          : [...previous.records, saved],
+      }));
+      setRecordEditor(null);
+    }, setEditorError);
+  }
+
   function archive(task) {
     return runWrite(async () => {
       await saveTask({ ...task, archived: !task.archived }, task);
@@ -232,7 +262,7 @@ function Workspace({ demo, session, onExit }) {
     { id: 'all', name: 'Active tasks' },
     ...(myId ? [{ id: 'mine', name: 'My tasks' }] : []),
     { id: 'overdue', name: 'Overdue' },
-    { id: 'blocked', name: 'Blocked' },
+    { id: 'blocked', name: 'Blocked or at risk' },
     { id: 'milestones', name: 'Milestones' },
     { id: 'archived', name: 'Archived' },
   ];
@@ -240,13 +270,14 @@ function Workspace({ demo, session, onExit }) {
   return <div className="layout">
     <aside className="sidebar">
       <Brand />
-      <nav aria-label="Projects">
-        <div className="nav-heading"><h2>Projects</h2>
+      <nav aria-label="Editions">
+        <button className={portfolio ? 'active' : ''} disabled={saving} onClick={() => setPortfolio(true)}>Portfolio</button>
+        <div className="nav-heading"><h2>Editions</h2>
           <button className="icon-button" aria-label="New project" disabled={unavailable}
             onClick={() => openEditor({ mode: 'project' })}>+</button>
         </div>
-        {board.projects.map((item) => <button key={item.id} className={item.id === activeProjectId ? 'active' : ''}
-          aria-current={item.id === activeProjectId ? 'page' : undefined} disabled={saving}
+        {board.projects.map((item) => <button key={item.id} className={!portfolio && item.id === activeProjectId ? 'active' : ''}
+          aria-current={!portfolio && item.id === activeProjectId ? 'page' : undefined} disabled={saving}
           onClick={() => chooseProject(item.id)}>
           <span className="project-dot" />{item.name}
         </button>)}
@@ -264,16 +295,18 @@ function Workspace({ demo, session, onExit }) {
         <button onClick={refresh} disabled={loading || saving}>{loading ? 'Loading…' : 'Refresh'}</button>
       </div>
       {(readError || actionError) && <p className="notice" role="alert">{readError || actionError}</p>}
-      {!project && !loading && !readError && <section className="empty-start">
+      {!portfolio && !project && !loading && !readError && <section className="empty-start">
         <h1>Projects</h1><p>Create a project to start assigning tasks.</p>
         <button className="primary" onClick={() => openEditor({ mode: 'project' })}>+ New project</button>
       </section>}
-      {project && <>
+      {portfolio && <Portfolio projects={board.projects} tasks={board.tasks} records={board.records ?? []}
+        memberId={myId} date={date} openEdition={chooseProject} />}
+      {!portfolio && project && <>
         <header className="project-header">
           <div className="project-intro">
             <h1>{project.name}</h1>
             {project.description && <p className="project-description">{project.description}</p>}
-            {project.target_date && <p className="project-target">Target date <time dateTime={project.target_date}>{formatDate(project.target_date, true)}</time></p>}
+            {project.target_date && <p className="project-target">Opening <time dateTime={project.target_date}>{formatDate(project.target_date, true)}</time></p>}
           </div>
           <div className="project-actions">
             <button disabled={unavailable} onClick={() => openEditor({ mode: 'project', project })}>Edit project</button>
@@ -286,24 +319,32 @@ function Workspace({ demo, session, onExit }) {
             <progress value={done} max={activeTasks.length || 1} aria-label="Completed tasks" />
             <small>{done} of {activeTasks.length} tasks</small>
           </div>
-          <button className="metric" onClick={() => chooseScope('all')} aria-pressed={scope === 'all' && view !== 'activity'}>
+          <button className="metric" onClick={() => chooseScope('all')} aria-pressed={scope === 'all' && taskViews.includes(view)}>
             <span>Active tasks</span><strong>{activeTasks.length}</strong>
           </button>
-          <button className="metric" onClick={() => chooseScope('blocked')} aria-pressed={scope === 'blocked' && view !== 'activity'}>
-            <span>Blocked</span><strong>{blocked}</strong>
+          <button className="metric" onClick={() => chooseScope('blocked')} aria-pressed={scope === 'blocked' && taskViews.includes(view)}>
+            <span>Blocked or at risk</span><strong>{blocked}</strong>
           </button>
-          <button className="metric" onClick={() => chooseScope('overdue')} aria-pressed={scope === 'overdue' && view !== 'activity'}>
+          <button className="metric" onClick={() => chooseScope('overdue')} aria-pressed={scope === 'overdue' && taskViews.includes(view)}>
             <span>Overdue</span><strong>{overdue}</strong>
           </button>
         </section>
         <div className="toolbar">
           <div className="view-switch" aria-label="View">
-            {['board', 'list', 'plan', 'activity'].map((tab) => <button key={tab} aria-pressed={view === tab}
+            {['overview', ...taskViews, 'registers', 'report', 'activity'].map((tab) => <button key={tab} aria-pressed={view === tab}
               onClick={() => setView(tab)}>{tab[0].toUpperCase() + tab.slice(1)}</button>)}
           </div>
-          {view !== 'activity' && <button disabled={!visible.length} onClick={() => downloadCsv(project, view === 'plan' ? planned : visible, owners)}>Export CSV</button>}
+          {taskViews.includes(view) && <button disabled={!visible.length} onClick={() => downloadCsv(project, view === 'plan' ? planned : visible, owners)}>Export CSV</button>}
         </div>
-        {view === 'activity' ? <Activity {...activity} /> : <>
+        {view === 'overview' && <EditionOverview project={project} summary={summary} records={board.records}
+          owners={owners} date={date} openTask={edit} openRecord={openRecord} />}
+        {view === 'registers' && (managementEnabled ? <Register category={category} onCategory={setCategory}
+          records={records} owners={owners} tasks={tasks} onCreate={() => openRecord()} onEdit={openRecord}
+          disabled={unavailable} /> : <p className="notice">Apply the edition management update in Supabase to enable registers and task dependencies.</p>)}
+        {view === 'report' && <WeeklyReport key={project.id} store={store} project={project} summary={summary}
+          owners={owners} today={date} revision={activityVersion} registersAvailable={managementEnabled} />}
+        {view === 'activity' && <Activity {...activity} />}
+        {taskViews.includes(view) && <>
           <div className="filters task-filters">
             <input type="search" aria-label="Search tasks" placeholder="Search tasks" value={query} onChange={(event) => setQuery(event.target.value)} />
             <select aria-label="Task scope" value={scope} onChange={(event) => setScope(event.target.value)}>
@@ -326,14 +367,14 @@ function Workspace({ demo, session, onExit }) {
             </select>}
           </div>
           {view === 'plan' ? <div className="list-wrap"><table className="plan-table">
-            <thead><tr><th>Planned period</th><th>Task or milestone</th><th>Workstream</th><th>Deadline</th><th>Status</th></tr></thead>
+            <thead><tr><th>Planned period</th><th>Task or milestone</th><th>Workstream</th><th>Deadline</th><th>Status</th><th>Waiting for</th></tr></thead>
             <tbody>{planned.map((task) => <tr key={task.id}>
               <td>{task.plan_window || task.plan_month || '—'}</td>
               <td>{task.is_milestone && <span className="milestone-marker" aria-label="Milestone">◆ </span>}
                 <button className="text-button" onClick={() => edit(task)}>{task.title}</button></td>
-              <td>{task.workstream || '—'}</td><td>{formatDate(task.due_date, true)}</td><td>{statusLabel[task.status]}</td>
+              <td>{task.workstream || '—'}</td><td>{formatDate(task.due_date, true)}</td><td>{statusLabel[task.status]}</td><td>{summary.dependencies.get(task.id)?.prerequisite.title || '—'}</td>
             </tr>)}
-            {!planned.length && <tr><td colSpan="5">No tasks match.</td></tr>}</tbody>
+            {!planned.length && <tr><td colSpan="6">No tasks match.</td></tr>}</tbody>
           </table></div> : view === 'board' && scope !== 'archived' ? <div className="board">
             {stages.map((stage) => {
               const items = visible.filter((task) => task.status === stage.id);
@@ -351,7 +392,7 @@ function Workspace({ demo, session, onExit }) {
                     disabled={unavailable} onClick={() => openEditor({ mode: stage.id })}>+</button>
                 </header>
                 {items.map((task) => <TaskCard task={task} key={task.id} owner={owners.get(task.assignee_id)}
-                  onEdit={edit} date={date} onDrag={(id) => { setDragging(id); if (!id) setDropTarget(''); }} />)}
+                  onEdit={edit} date={date} dependency={summary.dependencies.get(task.id)} onDrag={(id) => { setDragging(id); if (!id) setDropTarget(''); }} />)}
                 {!items.length && <p className="column-empty">No tasks</p>}
               </section>;
             })}
@@ -368,7 +409,9 @@ function Workspace({ demo, session, onExit }) {
         </>}
       </>}
     </main>
-    {editor && <Editor {...editor} members={board.members} busy={saving} error={editorError} onSubmit={submit}
+    {recordEditor && <RecordEditor {...recordEditor} members={board.members} tasks={tasks} busy={saving}
+      error={editorError} close={() => setRecordEditor(null)} save={saveRecord} />}
+    {editor && <Editor {...editor} members={board.members} dependencies={managementEnabled ? tasks : null} busy={saving} error={editorError} onSubmit={submit}
       onArchive={archive} onClose={() => setEditor(null)} />}
   </div>;
 }

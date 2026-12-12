@@ -10,7 +10,7 @@ export function formatDate(value, long = false) {
   return value ? (long ? longDate : shortDate).format(new Date(`${value}T00:00:00`)) : '—';
 }
 
-export function Editor({ mode, task, project, members, busy, error, onSubmit, onArchive, onClose }) {
+export function Editor({ mode, task, project, members, dependencies, busy, error, onSubmit, onArchive, onClose }) {
   const dialog = useRef(null);
   useEffect(() => { dialog.current.showModal(); }, []);
   const editingProject = mode === 'project';
@@ -31,6 +31,8 @@ export function Editor({ mode, task, project, members, busy, error, onSubmit, on
       {editingProject ? <>
         <label>Project name<input autoFocus name="name" required maxLength={100} defaultValue={project?.name} /></label>
         <label>Target date<input name="target_date" type="date" defaultValue={project?.target_date ?? ''} /></label>
+        {dependencies && <label>Confirmed area target (m²)<input name="target_area" type="number" step="0.01"
+          min="0" max="1000000000" defaultValue={project?.target_area ?? ''} /></label>}
         <label>Description<textarea name="description" rows="3" maxLength={500} defaultValue={project?.description} /></label>
       </> : <>
         <label>Task name<input autoFocus name="title" defaultValue={task?.title} required maxLength={140} /></label>
@@ -50,6 +52,12 @@ export function Editor({ mode, task, project, members, busy, error, onSubmit, on
             {priorities.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select></div>
         </div>
+        {dependencies && <div className="field"><label htmlFor="task-prerequisite">Waiting for task</label>
+          <select id="task-prerequisite" name="depends_on" defaultValue={task?.depends_on ?? ''}>
+            <option value="">No prerequisite</option>
+            {dependencies.filter((item) => item.id !== task?.id && (!item.archived || item.id === task?.depends_on))
+              .map((item) => <option key={item.id} value={item.id}>{item.title}{item.archived ? ' (archived)' : ''}</option>)}
+          </select></div>}
         <details className="planning-fields" open={Boolean(task?.workstream || task?.plan_window || task?.plan_month || task?.is_milestone)}>
           <summary>Planning details</summary>
           <div className="form-row">
@@ -75,7 +83,7 @@ export function Priority({ value = 'normal' }) {
   return <span className={`priority ${value}`}>{priorityLabel[value]}</span>;
 }
 
-export function TaskCard({ task, owner, onEdit, date, onDrag }) {
+export function TaskCard({ task, owner, onEdit, date, onDrag, dependency }) {
   return <button type="button" className="task-card" draggable onClick={() => onEdit(task)}
     onDragStart={(event) => {
       event.dataTransfer.effectAllowed = 'move';
@@ -84,6 +92,8 @@ export function TaskCard({ task, owner, onEdit, date, onDrag }) {
     }} onDragEnd={() => onDrag('')}>
     <span className="card-title"><strong>{task.title}</strong><Priority value={task.priority} /></span>
     {task.is_milestone && <span className="milestone-marker">◆ Milestone</span>}
+    {dependency && <span className={`task-dependency${dependency.atRisk ? ' late' : ''}`}>
+      Waiting for {dependency.prerequisite.title}</span>}
     {task.notes && <span className="task-notes">{task.notes}</span>}
     <span className="task-meta">
       <span className="owner"><span className="avatar" aria-hidden="true">{owner ? owner.slice(0, 1).toUpperCase() : '–'}</span>{owner || 'Unassigned'}</span>

@@ -1,3 +1,5 @@
+import { httpsLink, recordCategories, recordStates } from './management.js';
+
 export const stages = [
   { id: 'todo', name: 'To do' },
   { id: 'in_progress', name: 'In progress' },
@@ -34,6 +36,10 @@ function validDate(value) {
 
 function check(result) {
   if (result.error?.code === '23505') throw new BoardError('That project name already exists.', 409);
+  if (result.error?.code === '23514' && result.error.message?.includes('task cannot depend')) {
+    throw new BoardError('This would create a circular dependency.', 409);
+  }
+  if (result.error?.code === '23503') throw new BoardError('A linked task, project or owner is no longer available.', 409);
   if (result.error?.code === '42501') throw new BoardError('Your account does not have board access.', 403);
   if (result.error) throw new BoardError('Could not save or load board data. Please try again.', 502);
   return result.data;
@@ -56,7 +62,15 @@ export function projectFields(value) {
   if (!name || name.length > 100 || description.length > 500 || !validDate(target_date)) {
     throw new BoardError('Check the project name, description and target date.');
   }
-  return { name, description, target_date };
+  const fields = { name, description, target_date };
+  if (Object.hasOwn(value, 'target_area')) {
+    const area = value.target_area === '' || value.target_area == null ? null : Number(value.target_area);
+    if (area !== null && (!Number.isFinite(area) || area < 0 || area > 1e9)) {
+      throw new BoardError('Enter a valid floor-area target.');
+    }
+    fields.target_area = area;
+  }
+  return fields;
 }
 
 export function taskFields(value) {
@@ -79,24 +93,70 @@ export function taskFields(value) {
     plan_window, plan_month, is_milestone: value?.is_milestone === true };
 }
 
+export function recordFields(value) {
+  const title = text(value?.title);
+  const notes = text(value?.notes);
+  const reference = text(value?.reference_url);
+  const reference_url = reference ? httpsLink(reference) : '';
+  const { project_id, category, state, task_id, owner_id, due_date } = value ?? {};
+  const definition = Object.hasOwn(recordCategories, category) ? recordCategories[category] : null;
+  if (!definition || !title || title.length > 140 || notes.length > 2000 ||
+      !recordStates.includes(state) || !validDate(due_date) ||
+      (reference && !reference_url) || reference_url.length > 2048) {
+    throw new BoardError('Check the title, status, date and link.');
+  }
+  const details = {};
+  for (const [field, label, type] of definition.fields) {
+    const input = value.details?.[field];
+    if (input === '' || input == null) continue;
+    if (type === 'number') {
+      const number = Number(input);
+      if (!Number.isFinite(number) || number < 0 || number > 1e9) throw new BoardError(`Check the value for ${label}.`);
+      details[field] = number;
+    } else {
+      const value = text(input);
+      if (value.length > 240) throw new BoardError(`Keep ${label} to 240 characters.`);
+      if (value) details[field] = value;
+    }
+  }
+  return { title, notes, reference_url, project_id, category, state, details,
+    task_id: task_id || null, owner_id: owner_id || null, due_date: due_date || null };
+}
+
+async function readManagement(client) {
+  const result = await client.from('board_records').select('*').order('id').range(0, 0);
+  if (['PGRST205','42P01'].includes(result.error?.code)) return null;
+  check(result);
+  return readAll(() => client.from('board_records').select('*').order('id'));
+}
+
 export function createBoardStore(client) {
   return {
     async read() {
       if (!check(await client.rpc('board_access'))) {
         throw new BoardError('Your account has not been added to the team.', 403);
       }
-      const [projects, members, tasks] = await Promise.all([
+      const [projects, members, tasks, records] = await Promise.all([
         readAll(() => client.from('board_projects').select('*').order('id')),
         readAll(() => client.from('board_members').select('id, name').order('id')),
         readAll(() => client.from('board_tasks').select('*').order('id')),
+        readManagement(client),
       ]);
       return {
         projects: projects.sort((a, b) => a.name.localeCompare(b.name)),
         members: members.sort((a, b) => a.name.localeCompare(b.name)),
-        tasks,
+        tasks, records,
       };
     },
-    async readActivity(project) {
+    async readActivity(project, from, until) {
+      if (from || until) {
+        const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+        if (!uuid.test(project) || !timestamp.test(from) || !timestamp.test(until) || from >= until) {
+          throw new BoardError('Choose a valid reporting week.');
+        }
+        return readAll(() => client.from('board_activity').select('*').eq('project_id', project)
+          .gte('created_at', from).lt('created_at', until).order('id', { ascending: false }));
+      }
       if (!uuid.test(project)) throw new BoardError('Invalid project.');
       return check(await client.from('board_activity').select('*').eq('project_id', project)
         .order('id', { ascending: false }).limit(50));
@@ -110,10 +170,31 @@ export function createBoardStore(client) {
       if (!saved) throw new BoardError('The project is unavailable.', 404);
       return saved;
     },
+    async saveRecord(value, id) {
+      const fields = recordFields(value);
+      if (!uuid.test(fields.project_id) || (fields.task_id && !uuid.test(fields.task_id)) ||
+          (fields.owner_id && !uuid.test(fields.owner_id))) {
+        throw new BoardError('Choose a valid edition, task and owner.');
+      }
+      const table = client.from('board_records');
+      if (!id) return check(await table.insert(fields).select().single());
+      if (!uuid.test(id) || !Number.isSafeInteger(value.version) || value.version < 1) {
+        throw new BoardError('Invalid record version.');
+      }
+      const { project_id, category, ...editable } = fields;
+      const saved = check(await table.update(editable).eq('id', id).eq('project_id', project_id)
+        .eq('category', category).eq('version', value.version).select().maybeSingle());
+      if (!saved) throw new BoardError('This record changed. Refresh the board and reopen it.', 409);
+      return saved;
+    },
     async saveTask(value, id) {
       const fields = taskFields(value);
       if (!uuid.test(fields.project_id) || (fields.assignee_id && !uuid.test(fields.assignee_id))) {
         throw new BoardError('Invalid project or assignee.');
+      }
+      if (Object.hasOwn(value, 'depends_on')) {
+        if (value.depends_on && !uuid.test(value.depends_on)) throw new BoardError('Invalid prerequisite task.');
+        fields.depends_on = value.depends_on || null;
       }
       const table = client.from('board_tasks');
       if (!id) return check(await table.insert(fields).select().single());

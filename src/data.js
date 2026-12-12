@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { BoardError, createBoardStore, projectFields, taskFields } from '../shared/board.js';
+import { BoardError, createBoardStore, projectFields, recordFields, taskFields } from '../shared/board.js';
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -21,7 +21,9 @@ async function request(path, method = 'GET', body) {
 export const liveStore = auth && (api ? {
   read: () => request('board'),
   saveProject: (value, id) => request(id ? `projects/${id}` : 'projects', id ? 'PATCH' : 'POST', value),
-  readActivity: (id) => request(`projects/${id}/activity`),
+  readActivity: (id, from, until) => request(`projects/${id}/activity` +
+    (from && until ? `?${new URLSearchParams({ from, until })}` : '')),
+  saveRecord: (value, id) => request(id ? `records/${id}` : 'records', id ? 'PATCH' : 'POST', value),
   saveTask: (value, id) => request(id ? `tasks/${id}` : 'tasks', id ? 'PATCH' : 'POST', value),
 } : createBoardStore(auth));
 
@@ -49,17 +51,24 @@ function demoState() {
     try {
       const current = JSON.parse(stored);
       if (Array.isArray(current.projects) && Array.isArray(current.tasks) && Array.isArray(current.members)) {
-        return { ...current, activity: current.activity ?? [],
+        return { ...current, activity: current.activity ?? [], records: current.records ?? [],
           tasks: current.tasks.map((task) => ({ priority: 'normal', archived: false, ...task })) };
       }
     } catch { /* Start from the sample data if browser storage contains invalid JSON. */ }
   }
   return {
     activity: [],
+    records: [
+      { id: 'release-approval', category: 'decision', project_id: 'fgenergy', task_id: 'floorplan',
+        owner_id: 'operations', title: 'Approve Hall 13 layout release', due_date: '2027-01-18',
+        state: 'open', details: { outcome: 'Confirm the final entrances and stand numbering.' }, version: 1 },
+    ],
     projects: demoProjects,
     members: demoMembers,
     tasks: [
       sampleTask('floorplan', 'Approve Hall 13 floorplan', 'Confirm stand numbering and entrances.', 'operations', '2027-01-18', 'todo'),
+      { ...sampleTask('release', 'Release floorplan to exhibitors', 'Share the approved version.', 'operations',
+        '2027-01-20', 'todo'), is_milestone: true, depends_on: 'floorplan' },
       sampleTask('buyers', 'Confirm hosted buyers', 'Review the proposed delegation list.', 'buyers', '2027-01-25', 'todo'),
       sampleTask('kit', 'Finalize exhibitor sales kit', 'Prepare the Greek and English editions.', 'marketing', '2027-01-15', 'in_progress'),
       sampleTask('followup', 'Follow up with returning exhibitors', 'Prioritize exhibitors with an open quotation.', 'sales', '2027-01-22', 'in_progress'),
@@ -75,7 +84,21 @@ function writeDemo(state) {
 
 export const demoStore = {
   async read() { return demoState(); },
-  async readActivity(id) { return demoState().activity.filter((item) => item.project_id === id).slice(0, 50); },
+  async readActivity(id, from, until) {
+    const items = demoState().activity.filter((item) => item.project_id === id);
+    return from && until ? items.filter((item) => item.created_at >= from && item.created_at < until) : items.slice(0, 50);
+  },
+  async saveRecord(value, id) {
+    const state = demoState();
+    const previous = state.records.find((item) => item.id === id);
+    if (id && (!previous || previous.version !== value.version)) {
+      throw new BoardError('This record changed. Refresh the board and reopen it.', 409);
+    }
+    const saved = { ...recordFields(value), id: id || crypto.randomUUID(), version: id ? previous.version + 1 : 1 };
+    const records = id ? state.records.map((item) => item.id === id ? saved : item) : [...state.records, saved];
+    writeDemo({ ...state, records });
+    return saved;
+  },
   async saveProject(value, id) {
     const state = demoState();
     const fields = projectFields(value);
@@ -93,7 +116,15 @@ export const demoStore = {
     if (id && (!previous || previous.version !== value.version)) {
       throw new BoardError('Someone updated this task. Refresh the board and reopen it.', 409);
     }
-    const task = { ...taskFields(value), id: id || crypto.randomUUID(),
+    const depends_on = Object.hasOwn(value, 'depends_on') ? value.depends_on || null : previous?.depends_on ?? null;
+    const seen = new Set(id ? [id] : []);
+    let preceding = depends_on;
+    while (preceding) {
+      if (seen.has(preceding)) throw new BoardError('This would create a circular dependency.', 409);
+      seen.add(preceding);
+      preceding = state.tasks.find((item) => item.id === preceding)?.depends_on;
+    }
+    const task = { ...taskFields(value), depends_on, id: id || crypto.randomUUID(),
       archived: value.archived ?? previous?.archived ?? false, version: id ? previous.version + 1 : 1 };
     const tasks = id ? state.tasks.map((item) => item.id === id ? task : item) : [...state.tasks, task];
     let kind = 'created';
