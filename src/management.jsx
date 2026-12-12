@@ -100,9 +100,9 @@ export function Register({ records, category, onCategory, owners, tasks, onCreat
   const taskNames = new Map(tasks.map((task) => [task.id, task.title]));
   return <section className="register">
     <div className="register-header">
-      <label>Register <select value={category} onChange={(event) => { onCategory(event.target.value); setQuery(''); setState(''); }}>
+      <div className="register-picker"><label htmlFor="register-category">Register</label><select id="register-category" value={category} onChange={(event) => { onCategory(event.target.value); setQuery(''); setState(''); }}>
         {Object.entries(recordCategories).map(([id, definition]) => <option key={id} value={id}>{definition.label}</option>)}
-      </select></label>
+      </select></div>
       <button className="primary" disabled={disabled} onClick={onCreate}>+ Add {current.item}</button>
     </div>
     <div className="filters task-filters">

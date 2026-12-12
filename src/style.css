@@ -211,7 +211,7 @@ dialog::backdrop { background: #1d2b2366; }
 .task-dependency { display: block; font-size: .78rem; color: var(--muted); margin: .3rem 0; }
 .task-dependency.late { color: #9c3d2c; }
 .register-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .6rem; margin-bottom: .7rem; }
-.register-header label { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; font-weight: 650; }
+.register-picker, .register-header label { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; font-weight: 650; }
 .record-meta, .record-notes { margin-top: .45rem; }
 .record-notes { white-space: pre-wrap; }
 .record-details { display: flex; flex-wrap: wrap; gap: .5rem .85rem; margin: .7rem 0; }
